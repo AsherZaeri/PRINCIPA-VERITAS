@@ -1,0 +1,29 @@
+
+PRINCIPIA_VERITAS
+│
+├── main.py
+├── config.py
+├── test_mt5.py
+│
+├── data
+│   ├── __init__.py
+│   └── market_data.py
+│
+├── mathematics
+│   ├── __init__.py
+│   └── renko_engine.py
+│
+├── strategies
+│   ├── __init__.py
+│   └── renko_strategy.py
+│
+├── risk
+│   ├── __init__.py
+│   └── risk_manager.py
+│
+├── execution
+│   ├── __init__.py
+│   ├── mt5_demo_broker.py
+│   └── paper_broker.py
+│
+└── logs
