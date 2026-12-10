@@ -1,25 +1,34 @@
-
-import MetaTrader5 as mt5
 import time
-
-from datetime import datetime, timezone
+import MetaTrader5 as mt5
 
 from config import POLL_INTERVAL
 
 
-def connect():
+def _format_tick(tick):
 
-    if not mt5.initialize():
-        raise RuntimeError(
-            f"MT5 connection failed: {mt5.last_error()}"
-        )
+    bid = float(tick.bid)
+    ask = float(tick.ask)
 
-    print("Connected to MetaTrader 5")
+    if bid <= 0 or ask <= 0:
+        return None
+
+    return {
+        "timestamp": int(tick.time_msc),
+        "bid": bid,
+        "ask": ask,
+        "price": (bid + ask) / 2
+    }
 
 
-def disconnect():
+def _tick_signature(tick):
 
-    mt5.shutdown()
+    return (
+        int(tick.time_msc),
+        float(tick.bid),
+        float(tick.ask),
+        float(tick.last),
+        int(tick.flags)
+    )
 
 
 def stream_ticks(symbol):
@@ -29,75 +38,41 @@ def stream_ticks(symbol):
             f"Cannot select symbol: {symbol}"
         )
 
-    start_time = datetime.now(timezone.utc)
+    # Wait for one valid CURRENT quote.
+    first_tick = None
 
-    start_msc = int(start_time.timestamp() * 1000)
+    while first_tick is None:
 
-    last_time_msc = start_msc
+        raw_tick = mt5.symbol_info_tick(symbol)
 
-    seen = set()
+        if raw_tick is not None:
+            first_tick = _format_tick(raw_tick)
+
+        if first_tick is None:
+            time.sleep(POLL_INTERVAL)
+
+    # This is the startup reference.
+    # No historical ticks are replayed.
+    raw_initial_tick = mt5.symbol_info_tick(symbol)
+    last_signature = _tick_signature(raw_initial_tick)
+
+    yield first_tick
 
     while True:
 
-        query_msc = max(
-            start_msc,
-            last_time_msc - 1000
-        )
+        raw_tick = mt5.symbol_info_tick(symbol)
 
-        query_time = datetime.fromtimestamp(
-            query_msc / 1000,
-            timezone.utc
-        )
+        if raw_tick is not None:
 
-        ticks = mt5.copy_ticks_from(
-            symbol,
-            query_time,
-            2000,
-            mt5.COPY_TICKS_ALL
-        )
+            signature = _tick_signature(raw_tick)
 
-        if ticks is not None:
+            if signature != last_signature:
 
-            for tick in ticks:
+                current_tick = _format_tick(raw_tick)
 
-                timestamp = int(tick["time_msc"])
+                if current_tick is not None:
 
-                if timestamp < start_msc:
-                    continue
-
-                bid = float(tick["bid"])
-                ask = float(tick["ask"])
-
-                key = (
-                    timestamp,
-                    bid,
-                    ask,
-                    float(tick["last"]),
-                    int(tick["flags"])
-                )
-
-                if key in seen:
-                    continue
-
-                seen.add(key)
-
-                last_time_msc = max(
-                    last_time_msc,
-                    timestamp
-                )
-
-                if len(seen) > 10000:
-                    seen.clear()
-                    seen.add(key)
-
-                if bid <= 0 or ask <= 0:
-                    continue
-
-                yield {
-                    "timestamp": timestamp,
-                    "bid": bid,
-                    "ask": ask,
-                    "price": (bid + ask) / 2
-                }
+                    last_signature = signature
+                    yield current_tick
 
         time.sleep(POLL_INTERVAL)

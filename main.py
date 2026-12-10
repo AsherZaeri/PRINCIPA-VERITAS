@@ -29,10 +29,6 @@ def position_direction(position):
 
 
 def stop_was_hit(position, tick, stop_price):
-    """
-    Checks the stop on every incoming tick.
-    Does not modify or move the stop.
-    """
 
     if stop_price is None:
         return False
@@ -79,13 +75,9 @@ def main():
         reversal_bricks=REVERSAL_BRICKS
     )
 
-    # Last successfully opened direction.
-    # Prevents reopening the same direction after a stop-out.
     last_signal_direction = None
-
-    # Internal trailing stop.
-    # Its level changes ONLY after a completed favorable Renko block.
     virtual_stop = None
+    baseline_initialized = False
 
     try:
 
@@ -151,9 +143,10 @@ def main():
             print(f"Trailing stop distance: ${TRAILING_STOP_DISTANCE}")
             print("Risk per trade: 1% of current equity")
             print("Trailing updates: completed Renko blocks only")
-            print("Stop monitoring: every incoming tick")
+            print("Stop monitoring: latest live quotes")
+            print("Startup: waiting for a fresh $3 price movement")
 
-            print("\nWaiting for market ticks...\n")
+            print("\nWaiting for live market price...\n")
 
             for tick in stream_ticks(SYMBOL):
 
@@ -164,23 +157,52 @@ def main():
                     tick_writer.writerow(tick)
 
                 # ------------------------------------------
-                # 1. CHECK THE CURRENT POSITION AND STOP
+                # 1. INITIALIZE FROM THE FIRST LIVE QUOTE
+                # ------------------------------------------
+
+                if not baseline_initialized:
+
+                    engine.update(price, timestamp)
+
+                    baseline_initialized = True
+
+                    print(
+                        f"[STARTUP BASELINE] "
+                        f"Live price: {price:.2f} | "
+                        f"Rounded reference: {engine.anchor:.2f}"
+                    )
+
+                    print(
+                        f"[WAITING FOR MOVEMENT] "
+                        f"First LONG trigger: "
+                        f"{engine.anchor + BRICK_SIZE:.2f} | "
+                        f"First SHORT trigger: "
+                        f"{engine.anchor - BRICK_SIZE:.2f}"
+                    )
+
+                    tick_file.flush()
+                    continue
+
+                # ------------------------------------------
+                # 2. MONITOR EXISTING STOP ON EVERY LIVE TICK
                 # ------------------------------------------
 
                 position = broker.get_strategy_position()
 
                 if position is None:
+
                     virtual_stop = None
 
                 else:
 
-                    # Recover the server-side SL if necessary.
-                    if virtual_stop is None:
-                        if position.sl and position.sl > 0:
-                            virtual_stop = float(position.sl)
+                    if virtual_stop is None and position.sl > 0:
+                        virtual_stop = float(position.sl)
 
-                    # Check the existing stop on this tick.
-                    if stop_was_hit(position, tick, virtual_stop):
+                    if stop_was_hit(
+                        position,
+                        tick,
+                        virtual_stop
+                    ):
 
                         print(
                             f"[TRAILING STOP HIT] "
@@ -193,8 +215,13 @@ def main():
                         if closed:
                             virtual_stop = None
 
+                        else:
+                            # Do not process new signals while a
+                            # position that should be closed remains open.
+                            continue
+
                 # ------------------------------------------
-                # 2. UPDATE RENKO ENGINE
+                # 3. PROCESS ONLY THE NEW LIVE PRICE
                 # ------------------------------------------
 
                 blocks = engine.update(
@@ -231,13 +258,11 @@ def main():
                     position = broker.get_strategy_position()
 
                     # --------------------------------------
-                    # CASE A: NO CURRENT POSITION
+                    # CASE A: NO POSITION
                     # --------------------------------------
 
                     if position is None:
 
-                        # Open only on the initial signal or
-                        # a confirmed direction change.
                         if (
                             last_signal_direction is None
                             or desired_direction != last_signal_direction
@@ -245,7 +270,8 @@ def main():
 
                             result = broker.open_demo_position(
                                 desired_signal,
-                                INITIAL_STOP_DISTANCE
+                                INITIAL_STOP_DISTANCE,
+                                signal_level=block.close_price
                             )
 
                             if result is not None:
@@ -266,7 +292,7 @@ def main():
                     current_direction = position_direction(position)
 
                     # --------------------------------------
-                    # SAME DIRECTION: UPDATE TRAILING STOP
+                    # SAME DIRECTION: BLOCK-BY-BLOCK TRAILING
                     # --------------------------------------
 
                     if current_direction == desired_direction:
@@ -285,15 +311,14 @@ def main():
                                 + TRAILING_STOP_DISTANCE
                             )
 
-                        # Only accept a more protective stop.
                         if is_more_protective(
                             position,
                             candidate_stop,
                             virtual_stop
                         ):
 
-                            # Update the internal stop exactly once
-                            # for this completed favorable Renko block.
+                            # Change internal trailing level only
+                            # after a completed favorable Renko block.
                             virtual_stop = float(candidate_stop)
 
                             print(
@@ -301,8 +326,7 @@ def main():
                                 f"{virtual_stop}"
                             )
 
-                            # Check immediately in case price has
-                            # already crossed the newly established level.
+                            # Check the latest quote immediately.
                             if stop_was_hit(
                                 position,
                                 tick,
@@ -319,10 +343,8 @@ def main():
 
                             else:
 
-                                # Server-side update is attempted only
-                                # once for this newly completed block.
-                                # If broker restrictions reject it,
-                                # virtual_stop remains active locally.
+                                # Server-side SL update only once
+                                # for this completed Renko block.
                                 broker.modify_stop_loss(
                                     position,
                                     virtual_stop
@@ -347,7 +369,8 @@ def main():
 
                             result = broker.open_demo_position(
                                 desired_signal,
-                                INITIAL_STOP_DISTANCE
+                                INITIAL_STOP_DISTANCE,
+                                signal_level=block.close_price
                             )
 
                             if result is not None:

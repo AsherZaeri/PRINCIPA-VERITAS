@@ -190,7 +190,12 @@ class MT5DemoBroker:
 
         return volume
 
-    def open_demo_position(self, signal, stop_distance):
+    def open_demo_position(
+        self,
+        signal,
+        stop_distance,
+        signal_level=None
+    ):
 
         if self._demo_account() is None:
             return None
@@ -206,16 +211,42 @@ class MT5DemoBroker:
             print("[MT5 ERROR] Market price unavailable.")
             return None
 
+        bid = float(tick.bid)
+        ask = float(tick.ask)
+        current_mid = (bid + ask) / 2
+
+        # Reject a delayed signal if price has already
+        # moved back through its Renko trigger.
+        if signal_level is not None:
+
+            if signal == "LONG" and current_mid < signal_level:
+
+                print(
+                    f"[ENTRY SKIPPED] LONG trigger {signal_level:.2f} "
+                    f"was invalidated. Current price: {current_mid:.2f}"
+                )
+                return None
+
+            if signal == "SHORT" and current_mid > signal_level:
+
+                print(
+                    f"[ENTRY SKIPPED] SHORT trigger {signal_level:.2f} "
+                    f"was invalidated. Current price: {current_mid:.2f}"
+                )
+                return None
+
         digits = int(info.digits)
 
         if signal == "LONG":
+
             order_type = mt5.ORDER_TYPE_BUY
-            entry_price = float(tick.ask)
+            entry_price = ask
             stop_price = entry_price - stop_distance
 
         elif signal == "SHORT":
+
             order_type = mt5.ORDER_TYPE_SELL
-            entry_price = float(tick.bid)
+            entry_price = bid
             stop_price = entry_price + stop_distance
 
         else:
@@ -280,7 +311,6 @@ class MT5DemoBroker:
             self.close_demo_position(position)
             return None
 
-        # Correct the initial SL for the actual fill price if necessary.
         if signal == "LONG":
             expected_stop = round(actual_entry - stop_distance, digits)
         else:
@@ -289,14 +319,18 @@ class MT5DemoBroker:
         point = float(info.point)
 
         if abs(actual_stop - expected_stop) >= point:
+
             self.modify_stop_loss(position, expected_stop)
 
             position = self.get_strategy_position()
 
             if position is None or float(position.sl or 0.0) <= 0:
+
                 print("[CRITICAL] Initial stop could not be verified.")
+
                 if position is not None:
                     self.close_demo_position(position)
+
                 return None
 
             actual_stop = float(position.sl)
@@ -311,12 +345,6 @@ class MT5DemoBroker:
         return result
 
     def modify_stop_loss(self, position, new_stop):
-        """
-        Called only when a completed Renko block establishes
-        a new trailing-stop level.
-
-        Does not move the stop continuously.
-        """
 
         if self._demo_account() is None:
             return False
@@ -333,7 +361,6 @@ class MT5DemoBroker:
 
         current_stop = float(position.sl or 0.0)
 
-        # Never loosen an existing stop.
         if position.type == mt5.POSITION_TYPE_BUY:
 
             if current_stop > 0 and new_stop <= current_stop:
@@ -344,8 +371,8 @@ class MT5DemoBroker:
                 int(info.trade_freeze_level)
             ) * point + point
 
-            # A LONG stop must remain below the current bid.
             if new_stop >= float(tick.bid) - min_distance:
+
                 print(
                     f"[SERVER SL DEFERRED] Desired LONG SL {new_stop} "
                     f"is too close to bid {tick.bid}. "
@@ -363,8 +390,8 @@ class MT5DemoBroker:
                 int(info.trade_freeze_level)
             ) * point + point
 
-            # A SHORT stop must remain above the current ask.
             if new_stop <= float(tick.ask) + min_distance:
+
                 print(
                     f"[SERVER SL DEFERRED] Desired SHORT SL {new_stop} "
                     f"is too close to ask {tick.ask}. "
@@ -415,10 +442,12 @@ class MT5DemoBroker:
             return False
 
         if position.type == mt5.POSITION_TYPE_BUY:
+
             close_type = mt5.ORDER_TYPE_SELL
             close_price = float(tick.bid)
 
         else:
+
             close_type = mt5.ORDER_TYPE_BUY
             close_price = float(tick.ask)
 
