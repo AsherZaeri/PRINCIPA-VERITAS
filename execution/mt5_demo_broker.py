@@ -1,5 +1,13 @@
+import math
+from decimal import Decimal
 
 import MetaTrader5 as mt5
+
+from config import (
+    MAGIC_NUMBER,
+    ORDER_DEVIATION_POINTS,
+    RISK_PER_TRADE,
+)
 
 
 class MT5DemoBroker:
@@ -7,11 +15,6 @@ class MT5DemoBroker:
     def __init__(self, symbol="XAUUSD"):
         self.symbol = symbol
         self.connected = False
-        self.account = None
-
-    # --------------------------------------------------
-    # CONNECTION
-    # --------------------------------------------------
 
     def connect(self):
 
@@ -26,48 +29,43 @@ class MT5DemoBroker:
             mt5.shutdown()
             return False
 
-        # DEMO ACCOUNT PROTECTION
         if account.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
-            print("[SECURITY] Connection rejected: account is not a demo account.")
+            print("[SECURITY] Refusing connection: account is not demo.")
             mt5.shutdown()
             return False
 
-        self.account = account
-        self.connected = True
-
-        print("[MT5] Connected successfully.")
-        print("[MT5] Account:", account.login)
-        print("[MT5] Server:", account.server)
-        print("[MT5] Balance:", account.balance)
-
         if not mt5.symbol_select(self.symbol, True):
             print(f"[MT5 ERROR] Symbol unavailable: {self.symbol}")
-            self.disconnect()
+            mt5.shutdown()
             return False
 
-        print(f"[MT5] Symbol selected: {self.symbol}")
+        self.connected = True
+
+        info = mt5.symbol_info(self.symbol)
+
+        print("[MT5] Demo account connected.")
+        print(f"[MT5] Login: {account.login}")
+        print(f"[MT5] Server: {account.server}")
+        print(f"[MT5] Balance: {account.balance} {account.currency}")
+        print(f"[MT5] Equity: {account.equity} {account.currency}")
+        print(f"[MT5] Contract size: {info.trade_contract_size}")
+        print(f"[MT5] Minimum lot: {info.volume_min}")
+        print(f"[MT5] Lot step: {info.volume_step}")
+        print(f"[MT5] Maximum lot: {info.volume_max}")
 
         return True
-
-    # --------------------------------------------------
-    # DISCONNECTION
-    # --------------------------------------------------
 
     def disconnect(self):
 
         if self.connected:
             mt5.shutdown()
             self.connected = False
-            self.account = None
             print("[MT5] Disconnected.")
 
-    # --------------------------------------------------
-    # ACCOUNT INFORMATION
-    # --------------------------------------------------
-
-    def get_account_info(self):
+    def _demo_account(self):
 
         if not self.connected:
+            print("[ERROR] MT5 is not connected.")
             return None
 
         account = mt5.account_info()
@@ -76,146 +74,400 @@ class MT5DemoBroker:
             print("[MT5 ERROR]", mt5.last_error())
             return None
 
-        return {
-            "login": account.login,
-            "server": account.server,
-            "balance": account.balance,
-            "equity": account.equity,
-            "profit": account.profit,
-            "currency": account.currency
-        }
-
-    # --------------------------------------------------
-    # MARKET DATA
-    # --------------------------------------------------
-
-    def get_current_price(self):
-
-        if not self.connected:
-            return None
-
-        tick = mt5.symbol_info_tick(self.symbol)
-
-        if tick is None:
-            print("[MT5 ERROR] Could not retrieve market price.")
-            return None
-
-        return {
-            "bid": tick.bid,
-            "ask": tick.ask,
-            "mid": (tick.bid + tick.ask) / 2,
-            "timestamp": tick.time
-        }
-
-    # --------------------------------------------------
-    # DEMO MARKET ORDER
-    # --------------------------------------------------
-
-    def send_demo_order(self, signal, volume):
-
-        if not self.connected:
-            print("[ERROR] MT5 is not connected.")
-            return None
-
-        # Verify demo account
-        account = mt5.account_info()
-
-        if account is None:
-            print("[ERROR] Account verification failed.")
-            return None
-
         if account.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
-            print("[SECURITY] Order rejected: not a demo account.")
+            print("[SECURITY] Order blocked: account is not demo.")
             return None
 
-        # Validate signal
-        if signal not in ("LONG", "SHORT"):
-            print("[ERROR] Invalid signal.")
-            return None
+        return account
 
-        if volume <= 0:
-            print("[ERROR] Invalid volume.")
-            return None
+    def get_strategy_positions(self):
 
-        # Check existing positions
         positions = mt5.positions_get(symbol=self.symbol)
 
         if positions is None:
-            print("[ERROR] Could not check existing positions.")
+            return []
+
+        return [
+            position
+            for position in positions
+            if int(position.magic) == MAGIC_NUMBER
+        ]
+
+    def get_strategy_position(self):
+
+        positions = self.get_strategy_positions()
+
+        if len(positions) > 1:
+            raise RuntimeError(
+                "Multiple PRINCIPIA positions found. "
+                "Stop the program and inspect the demo account."
+            )
+
+        return positions[0] if positions else None
+
+    @staticmethod
+    def _volume_decimals(step):
+
+        return max(
+            0,
+            -Decimal(str(step)).normalize().as_tuple().exponent
+        )
+
+    def calculate_volume(self, signal, entry_price, stop_price):
+
+        account = self._demo_account()
+
+        if account is None:
             return None
 
-        if len(positions) > 0:
-            print("[ORDER BLOCKED] An open position already exists.")
+        info = mt5.symbol_info(self.symbol)
+
+        if info is None:
+            print("[SIZING ERROR] Symbol information unavailable.")
             return None
 
-        # Get symbol information
-        symbol_info = mt5.symbol_info(self.symbol)
-        tick = mt5.symbol_info_tick(self.symbol)
-
-        if symbol_info is None or tick is None:
-            print("[ERROR] Symbol or price unavailable.")
-            return None
-
-        if not symbol_info.visible:
-            if not mt5.symbol_select(self.symbol, True):
-                print("[ERROR] Could not select symbol.")
-                return None
-
-        # Validate volume
-        if volume < symbol_info.volume_min or volume > symbol_info.volume_max:
-            print("[ERROR] Volume outside broker limits.")
-            return None
-
-        volume_step = symbol_info.volume_step
-        steps = round(volume / volume_step)
-
-        if abs(volume - steps * volume_step) > 1e-8:
-            print("[ERROR] Volume does not match broker volume step.")
-            return None
-
-        # Determine order direction
         if signal == "LONG":
             order_type = mt5.ORDER_TYPE_BUY
-            price = tick.ask
-        else:
-            order_type = mt5.ORDER_TYPE_SELL
-            price = tick.bid
 
-        # Construct request
+        elif signal == "SHORT":
+            order_type = mt5.ORDER_TYPE_SELL
+
+        else:
+            print("[SIZING ERROR] Invalid signal.")
+            return None
+
+        one_lot_profit = mt5.order_calc_profit(
+            order_type,
+            self.symbol,
+            1.0,
+            float(entry_price),
+            float(stop_price)
+        )
+
+        if one_lot_profit is None:
+            print("[SIZING ERROR]", mt5.last_error())
+            return None
+
+        loss_per_lot = abs(float(one_lot_profit))
+
+        if not math.isfinite(loss_per_lot) or loss_per_lot <= 0:
+            print("[SIZING ERROR] Invalid loss calculation.")
+            return None
+
+        risk_budget = float(account.equity) * RISK_PER_TRADE
+        raw_volume = risk_budget / loss_per_lot
+
+        step = float(info.volume_step)
+        min_volume = float(info.volume_min)
+        max_volume = float(info.volume_max)
+
+        volume = math.floor((raw_volume + 1e-12) / step) * step
+        volume = min(volume, max_volume)
+
+        decimals = self._volume_decimals(step)
+        volume = round(volume, decimals)
+
+        if volume < min_volume:
+            print(
+                f"[SIZING REJECTED] Calculated volume {raw_volume:.4f} "
+                f"is below broker minimum {min_volume}."
+            )
+            return None
+
+        estimated_loss = loss_per_lot * volume
+
+        print("\n---------- POSITION SIZING ----------")
+        print(f"Account equity: {account.equity:.2f}")
+        print(f"Account currency: {account.currency}")
+        print(f"Risk percentage: {RISK_PER_TRADE:.2%}")
+        print(f"Risk budget: {risk_budget:.2f}")
+        print(f"Entry price: {entry_price}")
+        print(f"Stop price: {stop_price}")
+        print(f"Estimated loss per 1 lot: {loss_per_lot:.2f}")
+        print(f"Calculated volume: {volume:.{decimals}f}")
+        print(f"Estimated position risk: {estimated_loss:.2f}")
+        print("-------------------------------------\n")
+
+        return volume
+
+    def open_demo_position(self, signal, stop_distance):
+
+        if self._demo_account() is None:
+            return None
+
+        if self.get_strategy_position() is not None:
+            print("[ORDER BLOCKED] Position already exists.")
+            return None
+
+        tick = mt5.symbol_info_tick(self.symbol)
+        info = mt5.symbol_info(self.symbol)
+
+        if tick is None or info is None:
+            print("[MT5 ERROR] Market price unavailable.")
+            return None
+
+        digits = int(info.digits)
+
+        if signal == "LONG":
+            order_type = mt5.ORDER_TYPE_BUY
+            entry_price = float(tick.ask)
+            stop_price = entry_price - stop_distance
+
+        elif signal == "SHORT":
+            order_type = mt5.ORDER_TYPE_SELL
+            entry_price = float(tick.bid)
+            stop_price = entry_price + stop_distance
+
+        else:
+            return None
+
+        stop_price = round(stop_price, digits)
+
+        volume = self.calculate_volume(
+            signal,
+            entry_price,
+            stop_price
+        )
+
+        if volume is None:
+            return None
+
         request = {
             "action": mt5.TRADE_ACTION_DEAL,
             "symbol": self.symbol,
             "volume": volume,
             "type": order_type,
-            "price": price,
-            "deviation": 20,
-            "magic": 20261201,
+            "price": round(entry_price, digits),
+            "sl": stop_price,
+            "tp": 0.0,
+            "deviation": ORDER_DEVIATION_POINTS,
+            "magic": MAGIC_NUMBER,
             "comment": "PRINCIPIA_VERITAS_DEMO",
             "type_time": mt5.ORDER_TIME_GTC,
             "type_filling": mt5.ORDER_FILLING_IOC
         }
 
-        # Validate request
         check = mt5.order_check(request)
 
         if check is None or check.retcode != 0:
-            print("[ORDER CHECK FAILED]", check)
+            print("[ORDER CHECK FAILED]", check, mt5.last_error())
             return None
 
-        # Submit order
         result = mt5.order_send(request)
 
         if result is None:
             print("[ORDER ERROR]", mt5.last_error())
             return None
 
-        if result.retcode != mt5.TRADE_RETCODE_DONE:
+        if result.retcode not in (
+            mt5.TRADE_RETCODE_DONE,
+            mt5.TRADE_RETCODE_DONE_PARTIAL
+        ):
             print("[ORDER REJECTED]", result.retcode, result.comment)
+            return None
+
+        position = self.get_strategy_position()
+
+        if position is None:
+            print("[WARNING] Order filled but position not found.")
             return result
 
+        actual_entry = float(position.price_open)
+        actual_stop = float(position.sl or 0.0)
+
+        if actual_stop <= 0:
+            print("[CRITICAL] Position opened without a server-side SL.")
+            self.close_demo_position(position)
+            return None
+
+        # Correct the initial SL for the actual fill price if necessary.
+        if signal == "LONG":
+            expected_stop = round(actual_entry - stop_distance, digits)
+        else:
+            expected_stop = round(actual_entry + stop_distance, digits)
+
+        point = float(info.point)
+
+        if abs(actual_stop - expected_stop) >= point:
+            self.modify_stop_loss(position, expected_stop)
+
+            position = self.get_strategy_position()
+
+            if position is None or float(position.sl or 0.0) <= 0:
+                print("[CRITICAL] Initial stop could not be verified.")
+                if position is not None:
+                    self.close_demo_position(position)
+                return None
+
+            actual_stop = float(position.sl)
+
         print(
-            f"[DEMO ORDER EXECUTED] {signal} "
-            f"{self.symbol} at {result.price}"
+            f"[DEMO POSITION OPENED] {signal} {self.symbol} | "
+            f"Volume: {volume} | "
+            f"Entry: {actual_entry:.{digits}f} | "
+            f"SL: {actual_stop:.{digits}f}"
         )
 
         return result
+
+    def modify_stop_loss(self, position, new_stop):
+        """
+        Called only when a completed Renko block establishes
+        a new trailing-stop level.
+
+        Does not move the stop continuously.
+        """
+
+        if self._demo_account() is None:
+            return False
+
+        info = mt5.symbol_info(self.symbol)
+        tick = mt5.symbol_info_tick(self.symbol)
+
+        if info is None or tick is None:
+            return False
+
+        digits = int(info.digits)
+        point = float(info.point)
+        new_stop = round(float(new_stop), digits)
+
+        current_stop = float(position.sl or 0.0)
+
+        # Never loosen an existing stop.
+        if position.type == mt5.POSITION_TYPE_BUY:
+
+            if current_stop > 0 and new_stop <= current_stop:
+                return True
+
+            min_distance = max(
+                int(info.trade_stops_level),
+                int(info.trade_freeze_level)
+            ) * point + point
+
+            # A LONG stop must remain below the current bid.
+            if new_stop >= float(tick.bid) - min_distance:
+                print(
+                    f"[SERVER SL DEFERRED] Desired LONG SL {new_stop} "
+                    f"is too close to bid {tick.bid}. "
+                    "Internal stop monitoring remains active."
+                )
+                return False
+
+        else:
+
+            if current_stop > 0 and new_stop >= current_stop:
+                return True
+
+            min_distance = max(
+                int(info.trade_stops_level),
+                int(info.trade_freeze_level)
+            ) * point + point
+
+            # A SHORT stop must remain above the current ask.
+            if new_stop <= float(tick.ask) + min_distance:
+                print(
+                    f"[SERVER SL DEFERRED] Desired SHORT SL {new_stop} "
+                    f"is too close to ask {tick.ask}. "
+                    "Internal stop monitoring remains active."
+                )
+                return False
+
+        request = {
+            "action": mt5.TRADE_ACTION_SLTP,
+            "symbol": self.symbol,
+            "position": int(position.ticket),
+            "sl": new_stop,
+            "tp": float(position.tp or 0.0),
+            "magic": MAGIC_NUMBER,
+            "comment": "PRINCIPIA_TRAILING_SL"
+        }
+
+        result = mt5.order_send(request)
+
+        if result is None:
+            print("[SL UPDATE FAILED]", mt5.last_error())
+            return False
+
+        if result.retcode != mt5.TRADE_RETCODE_DONE:
+            print(
+                "[SL UPDATE FAILED]",
+                result.retcode,
+                result.comment
+            )
+            return False
+
+        print(
+            f"[TRAILING STOP UPDATED] "
+            f"Ticket: {position.ticket} | SL: {new_stop}"
+        )
+
+        return True
+
+    def close_demo_position(self, position):
+
+        if self._demo_account() is None:
+            return False
+
+        tick = mt5.symbol_info_tick(self.symbol)
+
+        if tick is None:
+            print("[CLOSE ERROR] Market price unavailable.")
+            return False
+
+        if position.type == mt5.POSITION_TYPE_BUY:
+            close_type = mt5.ORDER_TYPE_SELL
+            close_price = float(tick.bid)
+
+        else:
+            close_type = mt5.ORDER_TYPE_BUY
+            close_price = float(tick.ask)
+
+        request = {
+            "action": mt5.TRADE_ACTION_DEAL,
+            "symbol": self.symbol,
+            "position": int(position.ticket),
+            "volume": float(position.volume),
+            "type": close_type,
+            "price": close_price,
+            "deviation": ORDER_DEVIATION_POINTS,
+            "magic": MAGIC_NUMBER,
+            "comment": "PRINCIPIA_EXIT",
+            "type_time": mt5.ORDER_TIME_GTC,
+            "type_filling": mt5.ORDER_FILLING_IOC
+        }
+
+        check = mt5.order_check(request)
+
+        if check is None or check.retcode != 0:
+            print("[CLOSE CHECK FAILED]", check, mt5.last_error())
+            return False
+
+        result = mt5.order_send(request)
+
+        if result is None:
+            print("[CLOSE ERROR]", mt5.last_error())
+            return False
+
+        if result.retcode not in (
+            mt5.TRADE_RETCODE_DONE,
+            mt5.TRADE_RETCODE_DONE_PARTIAL
+        ):
+            print("[CLOSE REJECTED]", result.retcode, result.comment)
+            return False
+
+        remaining = self.get_strategy_position()
+
+        if remaining is not None:
+            print(
+                "[CLOSE INCOMPLETE] Position remains open. "
+                "No opposite position will be opened."
+            )
+            return False
+
+        print(
+            f"[DEMO POSITION CLOSED] "
+            f"Ticket: {position.ticket} | "
+            f"Price: {result.price}"
+        )
+
+        return True

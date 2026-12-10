@@ -1,24 +1,28 @@
 
 # PRINCIPIA VERITAS
-# VERSION 0.1
+# MT5 DEMO EXECUTION CONFIGURATION
 
 # Market
 SYMBOL = "XAUUSD"
 
-# Renko
-BRICK_SIZES = [1, 2, 3, 4, 5]
+# Strategy
+BRICK_SIZE = 3.0
 REVERSAL_BRICKS = 2
 
-# Data collection
+# Stop management
+INITIAL_STOP_DISTANCE = 6.0
+TRAILING_STOP_DISTANCE = 6.0
+
+# Risk management
+RISK_PER_TRADE = 0.01  # 1% of current account equity
+
+# Market data
 POLL_INTERVAL = 0.1
 SAVE_TICKS = True
 
-# Risk management
-DAILY_PROFIT_TARGET = 0.02
-DAILY_MAX_LOSS = 0.005
-
-# Execution
-PAPER_TRADING = True
+# Execution safety
+MAGIC_NUMBER = 20261210
+ORDER_DEVIATION_POINTS = 20
 
 # Logging
 LOG_DIRECTORY = "logs"
