@@ -106,12 +106,12 @@ class MT5DemoBroker:
         return positions[0] if positions else None
 
 
-    def was_position_closed_by_stop(self, position_ticket):
+    def was_position_closed_by_stop(self, position_identifier):
 
         if self._demo_account() is None:
             return False
 
-        deals = mt5.history_deals_get(position=int(position_ticket))
+        deals = mt5.history_deals_get(position=int(position_identifier))
 
         if deals is None:
             print("[HISTORY ERROR]", mt5.last_error())
