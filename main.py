@@ -197,7 +197,7 @@ def main():
                     if (
                         previous_position is not None
                         and broker.was_position_closed_by_stop(
-                            previous_position.ticket
+                            previous_position.identifier
                         )
                     ):
 
