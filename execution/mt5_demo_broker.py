@@ -105,6 +105,30 @@ class MT5DemoBroker:
 
         return positions[0] if positions else None
 
+
+    def was_position_closed_by_stop(self, position_ticket):
+
+        if self._demo_account() is None:
+            return False
+
+        deals = mt5.history_deals_get(position=int(position_ticket))
+
+        if deals is None:
+            print("[HISTORY ERROR]", mt5.last_error())
+            return False
+
+        exit_deals = [
+            deal for deal in deals
+            if deal.entry == mt5.DEAL_ENTRY_OUT
+        ]
+
+        if not exit_deals:
+            return False
+
+        latest_exit = max(exit_deals, key=lambda deal: deal.time_msc)
+
+        return latest_exit.reason == mt5.DEAL_REASON_SL
+
     @staticmethod
     def _volume_decimals(step):
 
